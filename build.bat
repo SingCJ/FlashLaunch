@@ -98,7 +98,6 @@ if exist "%PROJECT_ROOT%%APP_ICON%" (
 
 popd
 
-if exist "%PROJECT_ROOT%target" rd /s /q "%PROJECT_ROOT%target"
 if exist "%PROJECT_ROOT%AI_CLI_TEMP" rd /s /q "%PROJECT_ROOT%AI_CLI_TEMP"
 
 echo Built: %PROJECT_ROOT%%APP_EXE%
