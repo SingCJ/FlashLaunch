@@ -355,6 +355,7 @@ pub(crate) struct AppSettingsSnapshot {
     pub(crate) show_ram_in_title: bool,
     pub(crate) show_build_timestamp_in_title: bool,
     pub(crate) autostart: bool,
+    pub(crate) launch_as_admin: bool,
     pub(crate) help_font_size: i32,
     pub(crate) language: AppLanguage,
     pub(crate) popup_sound: bool,
@@ -388,6 +389,7 @@ pub(crate) fn default_settings_text() -> String {
             bool_value(defaults.show_build_timestamp_in_title)
         ),
         format!("autostart={}", bool_value(defaults.autostart)),
+        format!("launch_as_admin={}", bool_value(defaults.launch_as_admin)),
         format!("help_font_size={}", defaults.help_font_size),
         format!("language={}", defaults.language.setting_value()),
         format!("popup_sound={}", bool_value(defaults.popup_sound)),
@@ -439,6 +441,7 @@ fn settings_line_identity(line: &str) -> Option<String> {
         | "show_ram_in_title"
         | "show_build_timestamp_in_title"
         | "autostart"
+        | "launch_as_admin"
         | "show_score_breakdown"
         | "show_score_breakdown_tooltip" => (key, matches!(value, "0" | "1")),
         "hotkey" => ("hotkey", parse_hotkey(value).is_some()),
@@ -511,6 +514,7 @@ fn parse_app_settings_snapshot(content: &str) -> AppSettingsSnapshot {
         show_ram_in_title: required_bool_setting(content, "show_ram_in_title"),
         show_build_timestamp_in_title: required_bool_setting(content, "show_build_timestamp_in_title"),
         autostart: required_bool_setting(content, "autostart"),
+        launch_as_admin: required_bool_setting(content, "launch_as_admin"),
         help_font_size: required_i32_setting(content, "help_font_size")
             .clamp(MIN_HELP_FONT_SIZE, MAX_HELP_FONT_SIZE),
         language: AppLanguage::try_from_setting(required_setting_value(content, "language"))
@@ -542,6 +546,7 @@ impl AppSettingsSnapshot {
             show_ram_in_title: false,
             show_build_timestamp_in_title: false,
             autostart: true,
+            launch_as_admin: false,
             help_font_size: DEFAULT_HELP_FONT_SIZE,
             language: default_language(),
             popup_sound: true,

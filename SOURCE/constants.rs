@@ -113,6 +113,7 @@ pub(crate) const ID_CFG_SHOW_CPU_IN_TITLE: i32 = 2075;
 pub(crate) const ID_CFG_SHOW_RAM_IN_TITLE: i32 = 2076;
 pub(crate) const ID_CFG_AUTOSTART: i32 = 2077;
 pub(crate) const ID_CFG_SHOW_BUILD_TIMESTAMP_IN_TITLE: i32 = 2078;
+pub(crate) const ID_CFG_LAUNCH_AS_ADMIN: i32 = 2080;
 pub(crate) const ID_ADD_PATH: i32 = 2101;
 pub(crate) const ID_ADD_SCORE: i32 = 2102;
 pub(crate) const ID_ADD_DEPTH: i32 = 2103;

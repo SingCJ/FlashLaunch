@@ -321,6 +321,7 @@ pub(crate) struct LaunchWorker {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ShellWorkerAction {
     Launch,
+    LaunchAsAdmin,
     OpenFolder,
     OpenTargetFolder,
     OpenLinkedLocation,
@@ -330,13 +331,14 @@ pub(crate) enum ShellWorkerAction {
 
 impl ShellWorkerAction {
     pub(crate) fn is_activation(self) -> bool {
-        matches!(self, Self::Launch | Self::OpenTargetFolder)
+        matches!(self, Self::Launch | Self::LaunchAsAdmin | Self::OpenTargetFolder)
     }
 
     fn operation(self) -> crate::shell_helper::ShellOperation {
         match self {
             Self::OpenTargetFolder => crate::shell_helper::ShellOperation::OpenTargetFolder,
             Self::Launch => crate::shell_helper::ShellOperation::Launch,
+            Self::LaunchAsAdmin => crate::shell_helper::ShellOperation::LaunchAsAdmin,
             Self::OpenFolder => crate::shell_helper::ShellOperation::Open,
             Self::OpenLinkedLocation => crate::shell_helper::ShellOperation::OpenLinkedLocation,
             Self::Properties => crate::shell_helper::ShellOperation::Properties,
@@ -913,6 +915,9 @@ fn run_config_save_io(
     }
     if changed(|saved, current| saved.autostart != current.autostart) {
         settings_updates.push(("autostart", bool_setting(current.autostart)));
+    }
+    if changed(|saved, current| saved.launch_as_admin != current.launch_as_admin) {
+        settings_updates.push(("launch_as_admin", bool_setting(current.launch_as_admin)));
     }
     if !settings_updates.is_empty() {
         match read_hydrated_document(

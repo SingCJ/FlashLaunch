@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::Shell::{
 
 use crate::{
     is_shortcut_file, linked_target_folder, resolve_shortcut_target, shell_explore_path_result,
-    shell_launch_path_result, OleGuard,
+    shell_launch_path_as_admin_result, shell_launch_path_result, OleGuard,
 };
 
 const HELPER_ARGUMENT: &str = "--shell-helper";
@@ -37,6 +37,7 @@ const SHUTDOWN_WAIT: Duration = Duration::from_millis(250);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ShellOperation {
     Launch,
+    LaunchAsAdmin,
     Open,
     OpenLinkedLocation,
     OpenTargetFolder,
@@ -53,6 +54,7 @@ impl ShellOperation {
             Self::Properties => 3,
             Self::ContextMenu => 4,
             Self::OpenTargetFolder => 5,
+            Self::LaunchAsAdmin => 6,
         }
     }
 
@@ -64,12 +66,13 @@ impl ShellOperation {
             3 => Some(Self::Properties),
             4 => Some(Self::ContextMenu),
             5 => Some(Self::OpenTargetFolder),
+            6 => Some(Self::LaunchAsAdmin),
             _ => None,
         }
     }
 
     fn response_timeout(self) -> Duration {
-        if matches!(self, Self::Properties | Self::ContextMenu) {
+        if matches!(self, Self::LaunchAsAdmin | Self::Properties | Self::ContextMenu) {
             SHELL_UI_RESPONSE_TIMEOUT
         } else {
             RESPONSE_TIMEOUT
@@ -441,7 +444,7 @@ fn browse_for_folder(owner: HWND, title: &OsStr) -> ShellHelperResult {
 
 fn execute_operation(operation: ShellOperation, path: &Path) -> ShellHelperResult {
     match operation {
-        ShellOperation::Launch => {
+        ShellOperation::Launch | ShellOperation::LaunchAsAdmin => {
             if is_shortcut_file(path) {
                 if let Some(target) = resolve_shortcut_target(path) {
                     if !target.exists() {
@@ -449,7 +452,12 @@ fn execute_operation(operation: ShellOperation, path: &Path) -> ShellHelperResul
                     }
                 }
             }
-            shell_launch_path_result(null_mut(), path)
+            let result = if operation == ShellOperation::LaunchAsAdmin {
+                shell_launch_path_as_admin_result(null_mut(), path)
+            } else {
+                shell_launch_path_result(null_mut(), path)
+            };
+            result
                 .map(|_| ShellHelperResult::Success)
                 .unwrap_or_else(ShellHelperResult::Error)
         }

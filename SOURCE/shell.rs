@@ -10,10 +10,14 @@ use std::time::{Duration, SystemTime};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, HDC};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
 use windows_sys::Win32::System::Com::*;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Ole::*;
 use windows_sys::Win32::System::SystemServices::*;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -39,14 +43,404 @@ pub(crate) fn shell_launch_path_result(hwnd: HWND, path: &Path) -> Result<(), St
     if !path.exists() {
         return Err("Target path does not exist.".to_string());
     }
-    let target = os_wide(path.as_os_str());
     let working_directory = launch_working_directory(path, path.is_dir());
-    let result = if launch_uses_default_shell_verb(path) {
+    let use_default_verb = launch_uses_default_shell_verb(path);
+    if is_current_process_elevated() {
+        let operation = if use_default_verb { None } else { Some("open") };
+        if shell_launch_non_elevated_via_explorer(path, operation, working_directory).is_ok() {
+            return Ok(());
+        }
+    }
+    let target = os_wide(path.as_os_str());
+    let result = if use_default_verb {
         shell_default_wide_with_working_directory(hwnd, &target, working_directory)
     } else {
         shell_open_wide_with_working_directory(hwnd, &target, working_directory)
     };
     result.map_err(|error| shell_execute_error_message(error, Some(path)))
+}
+
+fn is_current_process_elevated() -> bool {
+    unsafe {
+        let mut token: HANDLE = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 || token.is_null() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut returned_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast::<c_void>(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned_len,
+        ) != 0;
+        let _ = CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
+    }
+}
+
+#[repr(C)]
+struct RawVariant {
+    vt: u16,
+    reserved1: u16,
+    reserved2: u16,
+    reserved3: u16,
+    data: [usize; 2],
+}
+
+impl RawVariant {
+    fn empty() -> Self {
+        Self {
+            vt: 0, // VT_EMPTY
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+            data: [0, 0],
+        }
+    }
+
+    fn i4(value: i32) -> Self {
+        Self {
+            vt: 3, // VT_I4
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+            data: [value as u32 as usize, 0],
+        }
+    }
+
+    fn bstr(bstr: *const u16) -> Self {
+        Self {
+            vt: 8, // VT_BSTR
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+            data: [bstr as usize, 0],
+        }
+    }
+}
+
+#[repr(C)]
+struct RawDispParams {
+    rgvarg: *mut RawVariant,
+    rgdispid_named_args: *mut i32,
+    c_args: u32,
+    c_named_args: u32,
+}
+
+#[repr(C)]
+struct IDispatchVTable {
+    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    get_type_info_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32,
+    get_type_info: unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32,
+    get_ids_of_names: unsafe extern "system" fn(
+        *mut c_void,
+        *const GUID,
+        *const *const u16,
+        u32,
+        u32,
+        *mut i32,
+    ) -> i32,
+    invoke: unsafe extern "system" fn(
+        *mut c_void,
+        i32,
+        *const GUID,
+        u32,
+        u16,
+        *const RawDispParams,
+        *mut RawVariant,
+        *mut c_void,
+        *mut u32,
+    ) -> i32,
+}
+
+#[repr(C)]
+struct IShellWindowsVTable {
+    _dispatch: IDispatchVTable,
+    get_count: *const c_void,
+    item: *const c_void,
+    _new_enum: *const c_void,
+    register: *const c_void,
+    register_pending: *const c_void,
+    revoke: *const c_void,
+    on_navigate: *const c_void,
+    on_activated: *const c_void,
+    find_window_sw: unsafe extern "system" fn(
+        *mut c_void,
+        *const RawVariant,
+        *const RawVariant,
+        i32,
+        *mut i32,
+        i32,
+        *mut *mut c_void,
+    ) -> i32,
+}
+
+#[repr(C)]
+struct IServiceProviderVTable {
+    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    query_service:
+        unsafe extern "system" fn(*mut c_void, *const GUID, *const GUID, *mut *mut c_void) -> i32,
+}
+
+#[repr(C)]
+struct IShellBrowserVTable {
+    _unknown: [*const c_void; 3],
+    _ole_window: [*const c_void; 2],
+    _methods: [*const c_void; 10],
+    query_active_shell_view: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32,
+}
+
+#[repr(C)]
+struct IShellViewVTable {
+    _unknown: [*const c_void; 3],
+    _ole_window: [*const c_void; 2],
+    _methods: [*const c_void; 10],
+    get_item_object:
+        unsafe extern "system" fn(*mut c_void, u32, *const GUID, *mut *mut c_void) -> i32,
+}
+
+#[repr(C)]
+struct IShellFolderViewDualVTable {
+    _dispatch: IDispatchVTable,
+    get_application: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32,
+}
+
+const CLSID_SHELL_WINDOWS: GUID = GUID::from_u128(0x9BA05972_F6A8_11CF_A442_00A0C90A8F39);
+const IID_I_SHELL_WINDOWS: GUID = GUID::from_u128(0x85CB6900_4D95_11CF_960C_0080C7F4EE85);
+const IID_I_SERVICE_PROVIDER: GUID = GUID::from_u128(0x6D5140C1_7436_11CE_8034_00AA006009FA);
+const SID_TOP_LEVEL_BROWSER: GUID = GUID::from_u128(0x4C96BE40_915C_11CF_99D3_00AA004AE837);
+const IID_I_SHELL_BROWSER: GUID = GUID::from_u128(0x000214E2_0000_0000_C000_000000000046);
+const IID_I_DISPATCH: GUID = GUID::from_u128(0x00020400_0000_0000_C000_000000000046);
+const IID_I_SHELL_FOLDER_VIEW_DUAL: GUID = GUID::from_u128(0xE7A1AF80_4D96_11CF_960C_0080C7F4EE85);
+const GUID_NULL: GUID = GUID::from_u128(0);
+
+fn shell_launch_non_elevated_via_explorer(
+    path: &Path,
+    operation: Option<&str>,
+    working_directory: Option<&Path>,
+) -> Result<(), String> {
+    unsafe {
+        let mut shell_windows: *mut c_void = null_mut();
+        let hr = CoCreateInstance(
+            &CLSID_SHELL_WINDOWS,
+            null_mut(),
+            CLSCTX_LOCAL_SERVER,
+            &IID_I_SHELL_WINDOWS,
+            &mut shell_windows,
+        );
+        if failed(hr) || shell_windows.is_null() {
+            return Err(format_hresult("CoCreateInstance(ShellWindows)", hr));
+        }
+
+        let mut desktop_disp: *mut c_void = null_mut();
+        let empty = RawVariant::empty();
+        let mut hwnd_out: i32 = 0;
+        let sw_vtbl = *(shell_windows as *mut *mut IShellWindowsVTable);
+        let hr = ((*sw_vtbl).find_window_sw)(
+            shell_windows,
+            &empty,
+            &empty,
+            SWC_DESKTOP,
+            &mut hwnd_out,
+            SWFO_NEEDDISPATCH,
+            &mut desktop_disp,
+        );
+        release_com(shell_windows);
+        if failed(hr) || desktop_disp.is_null() {
+            return Err(format_hresult("IShellWindows::FindWindowSW", hr));
+        }
+
+        let mut service_provider: *mut c_void = null_mut();
+        let disp_vtbl = *(desktop_disp as *mut *mut IDispatchVTable);
+        let hr = ((*disp_vtbl).query_interface)(
+            desktop_disp,
+            &IID_I_SERVICE_PROVIDER,
+            &mut service_provider,
+        );
+        release_com(desktop_disp);
+        if failed(hr) || service_provider.is_null() {
+            return Err(format_hresult("QueryInterface(IServiceProvider)", hr));
+        }
+
+        let mut shell_browser: *mut c_void = null_mut();
+        let sp_vtbl = *(service_provider as *mut *mut IServiceProviderVTable);
+        let hr = ((*sp_vtbl).query_service)(
+            service_provider,
+            &SID_TOP_LEVEL_BROWSER,
+            &IID_I_SHELL_BROWSER,
+            &mut shell_browser,
+        );
+        release_com(service_provider);
+        if failed(hr) || shell_browser.is_null() {
+            return Err(format_hresult("IServiceProvider::QueryService", hr));
+        }
+
+        let mut shell_view: *mut c_void = null_mut();
+        let sb_vtbl = *(shell_browser as *mut *mut IShellBrowserVTable);
+        let hr = ((*sb_vtbl).query_active_shell_view)(shell_browser, &mut shell_view);
+        release_com(shell_browser);
+        if failed(hr) || shell_view.is_null() {
+            return Err(format_hresult("IShellBrowser::QueryActiveShellView", hr));
+        }
+
+        let mut bg_disp: *mut c_void = null_mut();
+        let sv_vtbl = *(shell_view as *mut *mut IShellViewVTable);
+        let hr = ((*sv_vtbl).get_item_object)(shell_view, 0, &IID_I_DISPATCH, &mut bg_disp);
+        release_com(shell_view);
+        if failed(hr) || bg_disp.is_null() {
+            return Err(format_hresult("IShellView::GetItemObject", hr));
+        }
+
+        let mut folder_view: *mut c_void = null_mut();
+        let bg_vtbl = *(bg_disp as *mut *mut IDispatchVTable);
+        let hr = ((*bg_vtbl).query_interface)(
+            bg_disp,
+            &IID_I_SHELL_FOLDER_VIEW_DUAL,
+            &mut folder_view,
+        );
+        release_com(bg_disp);
+        if failed(hr) || folder_view.is_null() {
+            return Err(format_hresult("QueryInterface(IShellFolderViewDual)", hr));
+        }
+
+        let mut app_disp: *mut c_void = null_mut();
+        let fv_vtbl = *(folder_view as *mut *mut IShellFolderViewDualVTable);
+        let hr = ((*fv_vtbl).get_application)(folder_view, &mut app_disp);
+        release_com(folder_view);
+        if failed(hr) || app_disp.is_null() {
+            return Err(format_hresult("IShellFolderViewDual::get_Application", hr));
+        }
+
+        let method_name = wide("ShellExecute");
+        let name_ptr = method_name.as_ptr();
+        let mut dispid: i32 = 0;
+        let app_vtbl = *(app_disp as *mut *mut IDispatchVTable);
+        let hr = ((*app_vtbl).get_ids_of_names)(
+            app_disp,
+            &GUID_NULL,
+            &name_ptr,
+            1,
+            0x0400, // LOCALE_USER_DEFAULT
+            &mut dispid,
+        );
+        if failed(hr) {
+            release_com(app_disp);
+            return Err(format_hresult("IDispatch::GetIDsOfNames(ShellExecute)", hr));
+        }
+
+        let file_wide = os_wide(path.as_os_str());
+        let file_bstr = SysAllocString(file_wide.as_ptr());
+        let dir_bstr = working_directory.map(|dir| {
+            let dir_wide = os_wide(dir.as_os_str());
+            SysAllocString(dir_wide.as_ptr())
+        });
+        let op_bstr = operation.map(|op| {
+            let op_wide = wide(op);
+            SysAllocString(op_wide.as_ptr())
+        });
+
+        // IDispatch::Invoke arguments are passed in reverse order:
+        // (vShow, vOperation, vDirectory, vArguments, File)
+        let mut args = [
+            RawVariant::i4(SW_SHOWNORMAL),
+            op_bstr.map_or_else(RawVariant::empty, RawVariant::bstr),
+            dir_bstr.map_or_else(RawVariant::empty, RawVariant::bstr),
+            RawVariant::empty(),
+            RawVariant::bstr(file_bstr),
+        ];
+        let params = RawDispParams {
+            rgvarg: args.as_mut_ptr(),
+            rgdispid_named_args: null_mut(),
+            c_args: args.len() as u32,
+            c_named_args: 0,
+        };
+        let hr = ((*app_vtbl).invoke)(
+            app_disp,
+            dispid,
+            &GUID_NULL,
+            0x0400, // LOCALE_USER_DEFAULT
+            1,      // DISPATCH_METHOD
+            &params,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        );
+
+        SysFreeString(file_bstr);
+        if let Some(bstr) = dir_bstr {
+            SysFreeString(bstr);
+        }
+        if let Some(bstr) = op_bstr {
+            SysFreeString(bstr);
+        }
+        release_com(app_disp);
+
+        if failed(hr) {
+            return Err(format_hresult("IShellDispatch2::ShellExecute", hr));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn shell_launch_path_as_admin_result(hwnd: HWND, path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err("Target path does not exist.".to_string());
+    }
+    if path.is_dir() {
+        return shell_launch_path_result(hwnd, path);
+    }
+    let target = os_wide(path.as_os_str());
+    let working_directory = launch_working_directory(path, false);
+    if is_current_process_elevated() {
+        let result = if launch_uses_default_shell_verb(path) {
+            shell_default_wide_with_working_directory(hwnd, &target, working_directory)
+        } else {
+            shell_open_wide_with_working_directory(hwnd, &target, working_directory)
+        };
+        return result.map_err(|error| shell_execute_error_message(error, Some(path)));
+    }
+    let operation = wide("runas");
+    match shell_execute_wide(hwnd, Some(&operation), &target, working_directory) {
+        Ok(()) => Ok(()),
+        Err(31) => {
+            // SE_ERR_NOASSOC: file type has no registered "runas" verb (e.g. .vbs, .url, documents).
+            if is_wscript_file(path) {
+                let wscript = wide("wscript.exe");
+                let parameters = explorer_directory_parameters(path);
+                let result = shell_execute_wide_with_parameters(
+                    hwnd,
+                    Some(&operation),
+                    &wscript,
+                    Some(&parameters),
+                    working_directory,
+                );
+                return result.map_err(|error| shell_execute_error_message(error, Some(path)));
+            }
+            let result = if launch_uses_default_shell_verb(path) {
+                shell_default_wide_with_working_directory(hwnd, &target, working_directory)
+            } else {
+                shell_open_wide_with_working_directory(hwnd, &target, working_directory)
+            };
+            result.map_err(|error| shell_execute_error_message(error, Some(path)))
+        }
+        Err(error) => Err(shell_execute_error_message(error, Some(path))),
+    }
+}
+
+fn is_wscript_file(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase())
+            .as_deref(),
+        Some("vbs" | "vbe" | "js" | "jse" | "wsf")
+    )
 }
 
 fn launch_working_directory(path: &Path, is_directory: bool) -> Option<&Path> {
@@ -120,7 +514,18 @@ fn shell_execute_wide(
     target: &[u16],
     working_directory: Option<&Path>,
 ) -> Result<(), isize> {
+    shell_execute_wide_with_parameters(hwnd, operation, target, None, working_directory)
+}
+
+fn shell_execute_wide_with_parameters(
+    hwnd: HWND,
+    operation: Option<&[u16]>,
+    target: &[u16],
+    parameters: Option<&[u16]>,
+    working_directory: Option<&Path>,
+) -> Result<(), isize> {
     let operation_ptr = operation.map_or(null(), |value| value.as_ptr());
+    let parameters_ptr = parameters.map_or(null(), |value| value.as_ptr());
     let working_directory_wide = working_directory.map(|path| os_wide(path.as_os_str()));
     let working_directory_ptr = working_directory_wide
         .as_ref()
@@ -130,7 +535,7 @@ fn shell_execute_wide(
             hwnd,
             operation_ptr,
             target.as_ptr(),
-            null(),
+            parameters_ptr,
             working_directory_ptr,
             SW_SHOWNORMAL,
         ) as isize;

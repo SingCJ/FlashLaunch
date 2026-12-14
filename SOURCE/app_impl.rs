@@ -343,6 +343,7 @@ impl AppState {
             cfg_show_ram_in_title: null_mut(),
             cfg_show_build_timestamp_in_title: null_mut(),
             cfg_autostart: null_mut(),
+            cfg_launch_as_admin: null_mut(),
             cfg_language: null_mut(),
             result_tooltip: null_mut(),
             result_tooltip_text: Vec::new(),
@@ -434,6 +435,7 @@ impl AppState {
             show_cpu_in_title: settings.show_cpu_in_title,
             show_ram_in_title: settings.show_ram_in_title,
             show_build_timestamp_in_title: settings.show_build_timestamp_in_title,
+            launch_as_admin: settings.launch_as_admin,
             popup_sound: settings.popup_sound,
             search_effective_limit: result_limit,
             show_all_results_override: false,
@@ -1848,6 +1850,7 @@ impl AppState {
                 self.show_cpu_in_title = full.settings.show_cpu_in_title;
                 self.show_ram_in_title = full.settings.show_ram_in_title;
                 self.show_build_timestamp_in_title = full.settings.show_build_timestamp_in_title;
+                self.launch_as_admin = full.settings.launch_as_admin;
                 self.popup_sound = full.settings.popup_sound;
                 self.show_score_breakdown = full.settings.show_score_breakdown;
                 self.show_score_breakdown_tooltip = full.settings.show_score_breakdown_tooltip;
@@ -2439,8 +2442,14 @@ impl AppState {
         let launched_query = get_window_text(self.edit);
         match result.target {
             LaunchTarget::Path(path) => {
+                let effective_action =
+                    if action == ShellWorkerAction::Launch && self.launch_as_admin {
+                        ShellWorkerAction::LaunchAsAdmin
+                    } else {
+                        action
+                    };
                 self.enqueue_launch_request(LaunchWorkerRequest {
-                    action,
+                    action: effective_action,
                     session_generation: self.helper_session_generation,
                     generation: self.search_generation,
                     hwnd_value: self.hwnd as isize,
@@ -4468,6 +4477,20 @@ Reason:
             if load_app_settings_snapshot().autostart { BST_CHECKED as usize } else { 0 },
             0,
         );
+        self.cfg_launch_as_admin = CreateWindowExW(
+            0,
+            button_class.as_ptr(),
+            wide(localized(self.language, "Launch apps as administrator")).as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+            0,
+            0,
+            0,
+            0,
+            self.config_hwnd,
+            ID_CFG_LAUNCH_AS_ADMIN as isize as _,
+            self.instance,
+            null(),
+        );
         CreateWindowExW(
             0,
             button_class.as_ptr(),
@@ -4675,6 +4698,7 @@ Reason:
             self.cfg_show_ram_in_title,
             self.cfg_show_build_timestamp_in_title,
             self.cfg_autostart,
+            self.cfg_launch_as_admin,
             GetDlgItem(self.config_hwnd, ID_CFG_GENERAL_RESET),
             GetDlgItem(self.config_hwnd, ID_CFG_CHECK_UPDATE),
             GetDlgItem(self.config_hwnd, ID_CFG_INDEX_LABEL),
@@ -4778,6 +4802,8 @@ Reason:
             ) as u32
                 == BST_CHECKED,
             autostart: SendMessageW(self.cfg_autostart, BM_GETCHECK, 0, 0) as u32 == BST_CHECKED,
+            launch_as_admin: SendMessageW(self.cfg_launch_as_admin, BM_GETCHECK, 0, 0) as u32
+                == BST_CHECKED,
             config_roots: self.config_roots.clone(),
             scoring_rules: self.scoring_rules.clone(),
             config_recent_items: self.config_recent_items.clone(),
@@ -4818,6 +4844,7 @@ Reason:
         self.show_cpu_in_title = snapshot.show_cpu_in_title;
         self.show_ram_in_title = snapshot.show_ram_in_title;
         self.show_build_timestamp_in_title = snapshot.show_build_timestamp_in_title;
+        self.launch_as_admin = snapshot.launch_as_admin;
         self.loading_config_entry = true;
         set_window_text(self.cfg_hotkey, &self.hotkey.display);
         set_window_text(self.cfg_result_limit, &snapshot.result_limit.to_string());
@@ -4869,6 +4896,7 @@ Reason:
                 snapshot.show_build_timestamp_in_title,
             ),
             (self.cfg_autostart, snapshot.autostart),
+            (self.cfg_launch_as_admin, snapshot.launch_as_admin),
         ] {
             SendMessageW(
                 control,
@@ -4978,6 +5006,7 @@ Reason:
         self.show_cpu_in_title = settings.show_cpu_in_title;
         self.show_ram_in_title = settings.show_ram_in_title;
         self.show_build_timestamp_in_title = settings.show_build_timestamp_in_title;
+        self.launch_as_admin = settings.launch_as_admin;
         for (control, checked) in [
             (self.cfg_show_cpu_in_title, settings.show_cpu_in_title),
             (self.cfg_show_ram_in_title, settings.show_ram_in_title),
@@ -4986,6 +5015,7 @@ Reason:
                 settings.show_build_timestamp_in_title,
             ),
             (self.cfg_autostart, settings.autostart),
+            (self.cfg_launch_as_admin, settings.launch_as_admin),
         ] {
             SendMessageW(
                 control,
@@ -5042,6 +5072,7 @@ Reason:
             show_ram_in_title: settings.show_ram_in_title,
             show_build_timestamp_in_title: settings.show_build_timestamp_in_title,
             autostart: settings.autostart,
+            launch_as_admin: settings.launch_as_admin,
             config_roots: self.config_roots.clone(),
             scoring_rules: self.scoring_rules.clone(),
             config_recent_items: self.config_recent_items.clone(),
@@ -5375,6 +5406,7 @@ Reason:
             self.cfg_show_ram_in_title,
             self.cfg_show_build_timestamp_in_title,
             self.cfg_autostart,
+            self.cfg_launch_as_admin,
             self.cfg_index,
             self.cfg_query_launch_filter,
             self.cfg_query_launch_count,
@@ -5613,6 +5645,7 @@ Reason:
             self.cfg_show_ram_in_title,
             self.cfg_show_build_timestamp_in_title,
             self.cfg_autostart,
+            self.cfg_launch_as_admin,
         ] {
             self.show_config_hwnd(hwnd, true);
         }
@@ -5803,6 +5836,14 @@ Reason:
             self.cfg_autostart,
             left_x + title_option_w + column_gap,
             title_options_y + row_step,
+            title_option_w,
+            label_h + 4,
+            TRUE,
+        );
+        MoveWindow(
+            self.cfg_launch_as_admin,
+            left_x,
+            title_options_y + row_step * 2,
             title_option_w,
             label_h + 4,
             TRUE,
@@ -6117,6 +6158,7 @@ Reason:
                 defaults.show_build_timestamp_in_title,
             ),
             (self.cfg_autostart, defaults.autostart),
+            (self.cfg_launch_as_admin, defaults.launch_as_admin),
         ] {
             SendMessageW(
                 control,
@@ -6304,6 +6346,10 @@ Reason:
         );
         set_window_text(GetDlgItem(self.config_hwnd, ID_CFG_CHECK_UPDATE), crate::updater::label(self.language));
         set_window_text(self.cfg_autostart, localized(self.language, "Start with Windows"));
+        set_window_text(
+            self.cfg_launch_as_admin,
+            localized(self.language, "Launch apps as administrator"),
+        );
         set_window_text(
             GetDlgItem(self.config_hwnd, ID_CFG_GENERAL_RESET),
             localized(self.language, "Reset Defaults"),
@@ -6711,6 +6757,7 @@ Reason:
             self.show_cpu_in_title = current.show_cpu_in_title;
             self.show_ram_in_title = current.show_ram_in_title;
             self.show_build_timestamp_in_title = current.show_build_timestamp_in_title;
+            self.launch_as_admin = current.launch_as_admin;
             self.popup_sound = current.popup_sound;
             self.language = current.language;
             set_active_language(self.language);
